@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 
 export interface UserAvatarProps {
   user?: {
     name?: string;
     surname?: string;
-    avatarUrl?: string;
+    avatarUrl?: string | null;
     role?: string;
   } | null;
   size?: '2xs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl';
@@ -21,6 +21,12 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   status = null,
 }) => {
   const [imageError, setImageError] = useState(false);
+
+  const avatarSrc = typeof user?.avatarUrl === 'string' ? user.avatarUrl.trim() : '';
+
+  useEffect(() => {
+    setImageError(false);
+  }, [avatarSrc]);
 
   const sizeClasses: Record<string, { box: string; text: string; dot: string }> = {
     '2xs': { box: 'w-4 h-4', text: 'text-[8px]', dot: 'w-1 h-1' },
@@ -61,14 +67,25 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   };
 
   const initials = computeInitials();
+  const hasValidImage = Boolean(avatarSrc) && !imageError;
+  const altText = user?.name ? `${user.name}${user.surname ? ` ${user.surname}` : ''}` : 'Profilo utente';
 
   return (
     <div className={`relative inline-flex items-center justify-center shrink-0 leading-none ${className}`}>
-      <div
-        className={`${currentSize.box} ${roundedClass} bg-gradient-to-br from-[#f23e2e] via-red-600 to-red-800 text-white font-black ${currentSize.text} flex items-center justify-center shrink-0 shadow-2xs select-none ring-1 ring-red-400/40`}
-      >
-        {initials}
-      </div>
+      {hasValidImage ? (
+        <img
+          src={avatarSrc}
+          alt={altText}
+          onError={() => setImageError(true)}
+          className={`${currentSize.box} ${roundedClass} object-cover shrink-0 shadow-2xs select-none ring-1 ring-neutral-200/80 dark:ring-neutral-700/80 bg-neutral-100 dark:bg-neutral-800`}
+        />
+      ) : (
+        <div
+          className={`${currentSize.box} ${roundedClass} bg-gradient-to-br from-[#f23e2e] via-red-600 to-red-800 text-white font-black ${currentSize.text} flex items-center justify-center shrink-0 shadow-2xs select-none ring-1 ring-red-400/40`}
+        >
+          {initials}
+        </div>
+      )}
       {renderStatusDot()}
     </div>
   );

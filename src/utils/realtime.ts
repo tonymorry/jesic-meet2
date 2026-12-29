@@ -1,6 +1,8 @@
 /**
  * JESic Meet - Real-time WebSocket Client & Hooks
  * Gestione WebSocket bidirezionale in tempo reale (Chat, Nuovi Membri, Presenza, Eventi, Ruoli)
+ * con rilevamento connessioni fantasma (pong watchdog), riconnessione immediata al rientro
+ * in primo piano/rete e backoff esponenziale.
  */
 
 import { useEffect, useState, useRef } from 'react';
@@ -10,23 +12,120 @@ type EventCallback = (payload: any) => void;
 class RealtimeClient {
   private ws: WebSocket | null = null;
   private listeners = new Map<string, Set<EventCallback>>();
-  private reconnectTimeout: any = null;
-  private pingInterval: any = null;
+  private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+  private pingInterval: ReturnType<typeof setInterval> | null = null;
+  private pongTimeout: ReturnType<typeof setTimeout> | null = null;
   private currentUserId: string | null = null;
   private currentUserName: string | null = null;
   private isConnecting = false;
   private hasConnectedOnce = false;
+  private reconnectAttempts = 0;
   public isConnected = false;
   public onlineUserIds: string[] = [];
 
   constructor() {
     if (typeof window !== 'undefined') {
       this.connect();
+      this.attachLifecycleListeners();
     }
   }
 
+  private attachLifecycleListeners() {
+    const handleWakeUp = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      this.ensureAliveOrReconnect();
+    };
+
+    window.addEventListener('online', () => {
+      this.reconnectAttempts = 0;
+      this.ensureAliveOrReconnect();
+    });
+    window.addEventListener('focus', handleWakeUp);
+    window.addEventListener('pageshow', handleWakeUp);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          this.ensureAliveOrReconnect();
+        }
+      });
+    }
+  }
+
+  private clearTimers() {
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    if (this.pongTimeout) {
+      clearTimeout(this.pongTimeout);
+      this.pongTimeout = null;
+    }
+  }
+
+  private sendPingProbe(timeoutMs: number = 5000) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(JSON.stringify({ event: 'ping', ts: Date.now() }));
+      if (this.pongTimeout) clearTimeout(this.pongTimeout);
+      this.pongTimeout = setTimeout(() => {
+        // Connessione half-open / fantasma (tipica su mobile/iOS/proxy): chiudi e riconnetti subito
+        if (this.ws) {
+          try {
+            this.ws.close();
+          } catch {}
+        }
+      }, timeoutMs);
+    } catch {
+      this.forceReconnect();
+    }
+  }
+
+  public ensureAliveOrReconnect() {
+    if (typeof window === 'undefined') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+      this.reconnectAttempts = 0;
+      if (this.reconnectTimeout) {
+        clearTimeout(this.reconnectTimeout);
+        this.reconnectTimeout = null;
+      }
+      this.connect();
+      return;
+    }
+
+    if (this.ws.readyState === WebSocket.OPEN) {
+      // Verifica attiva in max 3 secondi che il socket non sia congelato dal sistema operativo
+      this.sendPingProbe(3000);
+    }
+  }
+
+  private forceReconnect() {
+    this.clearTimers();
+    this.isConnecting = false;
+    this.isConnected = false;
+    if (this.ws) {
+      const oldWs = this.ws;
+      this.ws = null;
+      try {
+        oldWs.onopen = null;
+        oldWs.onmessage = null;
+        oldWs.onclose = null;
+        oldWs.onerror = null;
+        oldWs.close();
+      } catch {}
+    }
+    this.emitLocal('connection_status', { connected: false });
+    this.scheduleReconnect();
+  }
+
   public connect() {
-    if (this.isConnecting || (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING))) {
+    if (
+      this.isConnecting ||
+      (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING))
+    ) {
       return;
     }
 
@@ -35,16 +134,21 @@ class RealtimeClient {
     const wsUrl = `${protocol}//${window.location.host}/ws`;
 
     try {
-      this.ws = new WebSocket(wsUrl);
+      const socket = new WebSocket(wsUrl);
+      this.ws = socket;
 
-      this.ws.onopen = () => {
+      socket.onopen = () => {
+        if (this.ws !== socket) return;
         const isReconnect = this.hasConnectedOnce;
         this.hasConnectedOnce = true;
         this.isConnecting = false;
         this.isConnected = true;
+        this.reconnectAttempts = 0;
         this.emitLocal('connection_status', { connected: true });
         if (isReconnect) {
           this.emitLocal('realtime:reconnected', { timestamp: Date.now() });
+        } else {
+          this.emitLocal('realtime:connected', { timestamp: Date.now() });
         }
 
         // Identifica l'utente se già loggato
@@ -52,23 +156,26 @@ class RealtimeClient {
           this.identify(this.currentUserId, this.currentUserName || undefined);
         }
 
-        // Avvia heartbeat periodico
-        if (this.pingInterval) clearInterval(this.pingInterval);
+        // Avvia heartbeat periodico con rilevamento pong
+        this.clearTimers();
         this.pingInterval = setInterval(() => {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify({ event: 'ping' }));
-          }
-        }, 20000);
+          this.sendPingProbe(5000);
+        }, 18000);
       };
 
-      this.ws.onmessage = (event) => {
+      socket.onmessage = (event) => {
+        if (this.ws !== socket) return;
+        // Qualsiasi traffico dal server conferma che la connessione è viva
+        if (this.pongTimeout) {
+          clearTimeout(this.pongTimeout);
+          this.pongTimeout = null;
+        }
         try {
           const data = JSON.parse(event.data);
           if (data.event === 'pong') return;
 
           if (data.event === 'presence:sync' && Array.isArray(data.payload?.onlineUserIds)) {
             this.onlineUserIds = data.payload.onlineUserIds;
-            this.emitLocal('presence:sync', data.payload);
           }
 
           if (data.event) {
@@ -79,23 +186,24 @@ class RealtimeClient {
         }
       };
 
-      this.ws.onclose = () => {
+      socket.onclose = () => {
+        if (this.ws !== socket) return;
+        this.ws = null;
         this.isConnecting = false;
         this.isConnected = false;
+        this.clearTimers();
         this.emitLocal('connection_status', { connected: false });
-        if (this.pingInterval) clearInterval(this.pingInterval);
         this.scheduleReconnect();
       };
 
-      this.ws.onerror = () => {
+      socket.onerror = () => {
+        if (this.ws !== socket) return;
         this.isConnecting = false;
-        if (this.ws) {
-          try {
-            this.ws.close();
-          } catch {}
-        }
+        try {
+          socket.close();
+        } catch {}
       };
-    } catch (err) {
+    } catch {
       this.isConnecting = false;
       this.scheduleReconnect();
     }
@@ -103,9 +211,12 @@ class RealtimeClient {
 
   private scheduleReconnect() {
     if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
+    const delay = Math.min(4000, 500 * Math.pow(2, Math.min(this.reconnectAttempts, 3)));
+    this.reconnectAttempts += 1;
     this.reconnectTimeout = setTimeout(() => {
+      this.reconnectTimeout = null;
       this.connect();
-    }, 2500);
+    }, delay);
   }
 
   public identify(userId: string, userName?: string) {

@@ -269,58 +269,110 @@ export default function App() {
     }
   }, [currentUser?.id, currentUser?.name, currentUser?.surname]);
 
+  // Helper riutilizzabile per upsert di un gruppo e aggiornamento coerente di activeGroup/activeSubgroup/memberships
+  const applyRealtimeGroupUpsert = useCallback((incomingGroup: Group, removedMemberId?: string) => {
+    if (!incomingGroup?.id) return;
+
+    setGroups((prev) => {
+      const exists = prev.some((g) => g.id === incomingGroup.id);
+      if (exists) {
+        return prev.map((g) => (g.id === incomingGroup.id ? incomingGroup : g));
+      }
+      return [incomingGroup, ...prev];
+    });
+
+    const uid = currentUserIdRef.current;
+    if (uid) {
+      if (removedMemberId && removedMemberId === uid) {
+        setActiveGroupId((prevActive) => {
+          if (prevActive === incomingGroup.id) {
+            setActiveSubgroupId(null);
+            setCurrentTab('groups');
+            return null;
+          }
+          return prevActive;
+        });
+      }
+
+      const memberEntry = incomingGroup.members?.find((m) => m.userId === uid);
+      const isCreator = incomingGroup.creatorId === uid;
+      setCurrentUser((prevUser) => {
+        if (!prevUser || prevUser.id !== uid) return prevUser;
+        const prevMemberships = prevUser.groupMemberships || [];
+        if (memberEntry || isCreator) {
+          const nextRole = memberEntry?.role || 'admin';
+          const exists = prevMemberships.some((m) => m.groupId === incomingGroup.id);
+          const nextMemberships = exists
+            ? prevMemberships.map((m) =>
+                m.groupId === incomingGroup.id ? { ...m, role: nextRole } : m
+              )
+            : [...prevMemberships, { groupId: incomingGroup.id, role: nextRole }];
+          return { ...prevUser, groupMemberships: nextMemberships };
+        }
+        if (prevMemberships.some((m) => m.groupId === incomingGroup.id)) {
+          return {
+            ...prevUser,
+            groupMemberships: prevMemberships.filter((m) => m.groupId !== incomingGroup.id),
+          };
+        }
+        return prevUser;
+      });
+    }
+
+    // Se un sottogruppo attualmente aperto è stato eliminato, torna al gruppo generale
+    setActiveSubgroupId((prevSubId) => {
+      if (!prevSubId) return prevSubId;
+      if (chatLocationRef.current.groupId !== incomingGroup.id) return prevSubId;
+      const stillExists = (incomingGroup.subgroups || []).some((s) => s.id === prevSubId);
+      return stillExists ? prevSubId : null;
+    });
+  }, []);
+
   useRealtimeSubscription('group:member_joined', (data) => {
     if (data?.group) {
-      setGroups((prev) => {
-        const exists = prev.some((g) => g.id === data.group.id);
-        if (exists) {
-          return prev.map((g) => (g.id === data.group.id ? data.group : g));
-        }
-        return [data.group, ...prev];
-      });
+      applyRealtimeGroupUpsert(data.group);
     }
   });
 
   useRealtimeSubscription('group:created', (data) => {
     if (data?.group) {
-      setGroups((prev) => {
-        const exists = prev.some((g) => g.id === data.group.id);
-        if (exists) return prev;
-        return [data.group, ...prev];
-      });
+      applyRealtimeGroupUpsert(data.group);
     }
   });
 
   useRealtimeSubscription('group:updated', (data) => {
     if (data?.group) {
-      setGroups((prev) => prev.map((g) => (g.id === data.group.id ? data.group : g)));
+      applyRealtimeGroupUpsert(data.group);
     }
   });
 
   useRealtimeSubscription('group:deleted', (data) => {
     if (data?.groupId) {
       setGroups((prev) => prev.filter((g) => g.id !== data.groupId));
+      setEvents((prev) => prev.filter((e) => e.groupId !== data.groupId));
       if (activeGroupId === data.groupId) {
         setActiveGroupId(null);
+        setActiveSubgroupId(null);
+        setCurrentTab('groups');
       }
     }
   });
 
   useRealtimeSubscription('group:member_removed', (data) => {
     if (data?.group) {
-      setGroups((prev) => prev.map((g) => (g.id === data.group.id ? data.group : g)));
+      applyRealtimeGroupUpsert(data.group, data.memberId);
     }
   });
 
   useRealtimeSubscription('group:member_role_updated', (data) => {
     if (data?.group) {
-      setGroups((prev) => prev.map((g) => (g.id === data.group.id ? data.group : g)));
+      applyRealtimeGroupUpsert(data.group);
     }
   });
 
   useRealtimeSubscription('group:subgroups_updated', (data) => {
     if (data?.group) {
-      setGroups((prev) => prev.map((g) => (g.id === data.group.id ? data.group : g)));
+      applyRealtimeGroupUpsert(data.group);
     }
   });
 
@@ -328,7 +380,9 @@ export default function App() {
     if (data?.event) {
       setEvents((prev) => {
         const exists = prev.some((e) => e.id === data.event.id);
-        if (exists) return prev;
+        if (exists) {
+          return prev.map((e) => (e.id === data.event.id ? { ...e, ...data.event } : e));
+        }
         return [data.event, ...prev];
       });
     }
@@ -516,8 +570,16 @@ export default function App() {
     fetchUnreadChatSummary();
   });
 
+  const lastFullSyncAtRef = useRef<number>(0);
+
   // Funzione riutilizzabile di sincronizzazione completa da MongoDB Atlas tramite Express API
-  const syncAllAppData = useCallback(() => {
+  const syncAllAppData = useCallback((force: boolean = false) => {
+    const now = Date.now();
+    if (!force && now - lastFullSyncAtRef.current < 1500) {
+      return;
+    }
+    lastFullSyncAtRef.current = now;
+
     // 1. Carica e sincronizza Utenti e Ruolo dal Database
     fetch('/api/users', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
@@ -631,18 +693,19 @@ export default function App() {
 
   // Caricamento iniziale completo
   useEffect(() => {
-    syncAllAppData();
+    syncAllAppData(true);
   }, [syncAllAppData]);
 
-  // Ri-sincronizzazione completa al ripristino della connessione WebSocket
+  // Ri-sincronizzazione completa al ripristino o prima connessione WebSocket
   useRealtimeSubscription('realtime:reconnected', () => {
-    syncAllAppData();
+    syncAllAppData(true);
   });
 
-  // Ri-sincronizza istantaneamente tutti i dati e le push quando l'utente torna sulla pagina
+  // Ri-sincronizza istantaneamente tutti i dati, WebSocket e push quando l'utente torna sulla pagina o torna online
   useEffect(() => {
-    const handleReSyncOnFocus = () => {
-      if (document.visibilityState === 'visible') {
+    const handleReSyncOnResume = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        realtimeClient.ensureAliveOrReconnect();
         syncAllAppData();
         if (currentUserIdRef.current) {
           syncOrRestorePushSubscription(currentUserIdRef.current);
@@ -650,11 +713,32 @@ export default function App() {
       }
     };
 
-    window.addEventListener('focus', handleReSyncOnFocus);
-    document.addEventListener('visibilitychange', handleReSyncOnFocus);
+    window.addEventListener('focus', handleReSyncOnResume);
+    window.addEventListener('online', handleReSyncOnResume);
+    window.addEventListener('pageshow', handleReSyncOnResume);
+    document.addEventListener('visibilitychange', handleReSyncOnResume);
+
+    // Rete di sicurezza leggera per qualsiasi pagina: se il WS è temporaneamente disconnesso sincronizza ogni 5s,
+    // altrimenti riconcilia silenziosamente ogni 15s mentre la scheda è visibile
+    let tick = 0;
+    const safetySyncInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      tick += 1;
+      if (!realtimeClient.isConnected) {
+        realtimeClient.ensureAliveOrReconnect();
+        syncAllAppData();
+      } else if (tick % 3 === 0) {
+        syncAllAppData();
+      }
+    }, 5000);
+
     return () => {
-      window.removeEventListener('focus', handleReSyncOnFocus);
-      document.removeEventListener('visibilitychange', handleReSyncOnFocus);
+      window.removeEventListener('focus', handleReSyncOnResume);
+      window.removeEventListener('online', handleReSyncOnResume);
+      window.removeEventListener('pageshow', handleReSyncOnResume);
+      document.removeEventListener('visibilitychange', handleReSyncOnResume);
+      clearInterval(safetySyncInterval);
     };
   }, [syncAllAppData]);
 

@@ -10,6 +10,7 @@
 import React, { useState, useRef } from 'react';
 import { User, MeetingEvent, InviteeConfig, ClientSlotPreference, Group, Subgroup } from '../types';
 import { UserAvatar } from './UserAvatar';
+import { GroupAvatar } from './GroupAvatar';
 import {
   X,
   Calendar,
@@ -1347,9 +1348,12 @@ export const CreateEventModal: React.FC<CreateEventModalProps> = ({
               {activeGroup && (
                 <div className="bg-red-50/70 dark:bg-red-950/40 border border-red-200/80 dark:border-red-900/50 rounded-2xl p-3 flex items-center justify-between gap-3 shadow-2xs">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-xl shrink-0 p-1 bg-white dark:bg-neutral-800 rounded-xl border border-red-100 dark:border-red-900/40">
-                      {activeSubgroup ? (activeSubgroup.avatar || '📂') : (activeGroup.avatar || '👥')}
-                    </span>
+                    <GroupAvatar
+                      avatar={activeSubgroup ? activeSubgroup.avatar : activeGroup.avatar}
+                      name={activeSubgroup ? activeSubgroup.name : activeGroup.name}
+                      fallbackEmoji={activeSubgroup ? '📂' : '👥'}
+                      size="sm"
+                    />
                     <div className="min-w-0">
                       <p className="text-xs font-black text-neutral-900 dark:text-white truncate">
                         {activeSubgroup ? `Sottogruppo: ${activeSubgroup.name}` : `Gruppo: ${activeGroup.name}`}

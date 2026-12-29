@@ -23,7 +23,7 @@ export interface User {
   role?: UserRole; // compatibilità opzionale
   systemRole?: UserRole;
   jesicRole?: string;
-  avatarUrl?: string;
+  avatarUrl?: string | null;
   googleAccessToken?: string;
   googleRefreshToken?: string;
   googleCalendarConnected?: boolean;

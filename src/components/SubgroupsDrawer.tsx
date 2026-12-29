@@ -433,9 +433,7 @@ export const SubgroupsDrawer: React.FC<SubgroupsDrawerProps> = ({
           {/* Header del Pannello */}
           <div className="p-4 sm:p-5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-2xl p-1 bg-neutral-100 dark:bg-neutral-800 rounded-xl">
-                {activeGroup.avatar || '👥'}
-              </span>
+              <GroupAvatar avatar={activeGroup.avatar} name={activeGroup.name} size="md" />
               <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-black text-neutral-900 dark:text-white truncate">
                   {activeGroup.name}

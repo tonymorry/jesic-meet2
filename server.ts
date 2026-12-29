@@ -250,23 +250,9 @@ async function purgeStalePushSubscriptions() {
   }
 }
 
-// 6. Rimozione totale degli avatar utente dal database per azzerare lo spazio occupato
-async function purgeAllAvatarsFromDatabase() {
-  try {
-    const res = await UserModel.updateMany(
-      { avatarUrl: { $ne: null } },
-      { $set: { avatarUrl: null } }
-    );
-    if (res && res.modifiedCount && res.modifiedCount > 0) {
-      console.log(`[Avatar Purge] Rimossi gli avatar da ${res.modifiedCount} profili utente per liberare spazio nel database.`);
-    }
-  } catch (err: any) {
-    console.warn('[Avatar Purge] Errore rimozione avatar:', err?.message || err);
-  }
-}
-
 /**
  * Esegue tutte le operazioni di pulizia automatica per mantenere il database leggero e sotto i 500 MB.
+ * (Preserva gli avatar profilo compressi <= 40 KB degli utenti).
  */
 async function runDatabaseAutoCleanup() {
   await purgeExpiredChatMessages();
@@ -274,7 +260,6 @@ async function runDatabaseAutoCleanup() {
   await purgeDuplicateAvatarsFromMessages();
   await purgeExpiredEventsAndResponses();
   await purgeStalePushSubscriptions();
-  await purgeAllAvatarsFromDatabase();
 }
 
 async function connectToDatabase() {
@@ -4863,15 +4848,21 @@ async function startServer() {
   wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws) => {
+    (ws as any).isAlive = true;
     activeClientSockets.set(ws, {});
     ws.send(JSON.stringify({ event: 'connected', payload: { time: new Date().toISOString() } }));
     broadcastOnlinePresence();
 
+    ws.on('pong', () => {
+      (ws as any).isAlive = true;
+    });
+
     ws.on('message', (msg) => {
+      (ws as any).isAlive = true;
       try {
         const parsed = JSON.parse(msg.toString());
         if (parsed.event === 'ping') {
-          ws.send(JSON.stringify({ event: 'pong' }));
+          ws.send(JSON.stringify({ event: 'pong', ts: parsed.ts || Date.now() }));
         } else if (parsed.event === 'identify') {
           activeClientSockets.set(ws, {
             userId: parsed.payload?.userId,
@@ -4891,6 +4882,33 @@ async function startServer() {
       activeClientSockets.delete(ws);
       broadcastOnlinePresence();
     });
+  });
+
+  // Heartbeat server-side per pulire eventuali socket mobile/proxy caduti senza evento close
+  const wsHeartbeatInterval = setInterval(() => {
+    if (!wss) return;
+    let removedDead = false;
+    wss.clients.forEach((client) => {
+      if ((client as any).isAlive === false) {
+        activeClientSockets.delete(client);
+        removedDead = true;
+        try {
+          client.terminate();
+        } catch {}
+        return;
+      }
+      (client as any).isAlive = false;
+      try {
+        client.ping();
+      } catch {}
+    });
+    if (removedDead) {
+      broadcastOnlinePresence();
+    }
+  }, 25000);
+
+  wss.on('close', () => {
+    clearInterval(wsHeartbeatInterval);
   });
 
   if (process.env.NODE_ENV === 'production') {

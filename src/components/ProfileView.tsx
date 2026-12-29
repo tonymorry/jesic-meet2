@@ -216,7 +216,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
 
   const handleRemovePhoto = () => {
-    onUpdateUserProfile?.({ avatarUrl: undefined });
+    onUpdateUserProfile?.({ avatarUrl: null });
     showNotification('Foto profilo rimossa. Utilizzate le tue iniziali.');
   };
 
@@ -435,46 +435,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             Non fai ancora parte di alcun gruppo di lavoro. Cerca un gruppo nella Home o unisciti tramite codice.
           </p>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {userGroups.map((grp) => {
               const mem = grp.members?.find((m) => m.userId === currentUser.id);
               const isCreator = grp.creatorId === currentUser.id;
               const role = mem?.role || (isCreator ? 'admin' : 'member');
-              const isAdmin = isCreator || role === 'admin';
-              const isAdminClienti = role === 'admin_clienti';
+              const roleLabel = isCreator
+                ? 'Creatore (Admin)'
+                : role === 'admin'
+                ? 'Admin'
+                : role === 'admin_clienti'
+                ? 'Admin Clienti'
+                : role === 'responsabile'
+                ? 'Responsabile'
+                : 'Membro';
 
               return (
                 <div
                   key={grp.id}
-                  className="p-3 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/80 dark:border-neutral-800 flex items-center justify-between gap-2"
+                  className="px-3.5 py-2.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/80 dark:border-neutral-800 flex flex-col justify-center min-w-0"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-lg p-1 bg-white dark:bg-neutral-700 rounded-lg shadow-2xs shrink-0">
-                      {grp.avatar || '👥'}
-                    </span>
-                    <span className="text-xs font-bold text-neutral-900 dark:text-white truncate">
-                      {grp.name}
-                    </span>
-                  </div>
-
-                  <span
-                    className={`text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full shrink-0 ${
-                      isCreator
-                        ? 'bg-red-100 dark:bg-red-950/60 text-[#f23e2e] border border-red-200/60 dark:border-red-900/40'
-                        : isAdmin
-                        ? 'bg-red-100 dark:bg-red-950/60 text-[#f23e2e]'
-                        : isAdminClienti
-                        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400'
-                        : 'bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300'
-                    }`}
-                  >
-                    {isCreator
-                      ? '👑 Creatore (Admin)'
-                      : isAdmin
-                      ? '⚡ Admin'
-                      : isAdminClienti
-                      ? '🏢 Admin Clienti'
-                      : '👤 Membro'}
+                  <span className="text-xs font-bold text-neutral-900 dark:text-white truncate leading-snug">
+                    {grp.name}
+                  </span>
+                  <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 truncate mt-0.5 leading-tight">
+                    {roleLabel}
                   </span>
                 </div>
               );

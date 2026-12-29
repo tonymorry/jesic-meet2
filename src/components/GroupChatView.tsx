@@ -415,13 +415,37 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     }
   };
 
-  // Polling leggero delta sync ogni 6 secondi per garantire aggiornamenti istantanei ovunque
+  // Polling leggero + riconciliazione completa periodica e al rientro/riconnessione WS
   useEffect(() => {
+    let tick = 0;
     const timer = setInterval(() => {
-      fetchMessages();
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      tick += 1;
+      // Ogni 3 cicli (18s) esegue un sync completo degli ultimi 50 messaggi per catturare anche modifiche, eliminazioni e spunte blu perse
+      fetchMessages(tick % 3 === 0);
     }, 6000);
-    return () => clearInterval(timer);
+
+    const handleResumeSync = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchMessages(true);
+      }
+    };
+
+    window.addEventListener('focus', handleResumeSync);
+    window.addEventListener('online', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', handleResumeSync);
+      window.removeEventListener('online', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
+    };
   }, [activeGroup.id, subgroupId]);
+
+  useRealtimeSubscription('realtime:reconnected', () => {
+    fetchMessages(true);
+  });
 
   // Caricamento paginato dei messaggi più vecchi (quando si scorre in alto)
   const loadOlderMessages = async () => {
@@ -1620,7 +1644,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
                 <div
                   id={`chat-msg-${msg.id}`}
-                  className={`group flex items-end gap-1.5 transition-colors ${
+                  className={`group flex items-end gap-2 transition-colors ${
                     isMe ? 'justify-end' : 'justify-start'
                   } ${
                     isSelected
@@ -1628,7 +1652,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       : ''
                   }`}
                 >
-                  <div className={`max-w-[85%] sm:max-w-[70%] space-y-0.5 ${isMe ? 'items-end' : 'items-start'}`}>
+                  {!isMe && (
+                    <UserAvatar
+                      user={
+                        authorUser || {
+                          name: msg.authorName,
+                          surname: msg.authorSurname,
+                          avatarUrl: msg.authorAvatar,
+                        }
+                      }
+                      size="sm"
+                      className="mb-0.5 shrink-0"
+                    />
+                  )}
+                  <div className={`max-w-[82%] sm:max-w-[70%] space-y-0.5 ${isMe ? 'items-end' : 'items-start'}`}>
                   {!isMe && (
                     <span className="text-[10px] font-bold text-[#f23e2e] dark:text-red-400 px-1">
                       {msg.authorName} {msg.authorSurname}
@@ -2308,8 +2345,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             <div className="flex items-center gap-2.5 min-w-0">
                               <UserAvatar
                                 user={m.user}
-                                size="sm"
-                                className="w-8 h-8 text-xs shrink-0"
+                                size="md"
+                                className="shrink-0"
                               />
                               <div className="min-w-0">
                                 <p className="text-xs font-bold text-neutral-900 dark:text-white truncate">
@@ -2353,8 +2390,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             <div className="flex items-center gap-2.5 min-w-0">
                               <UserAvatar
                                 user={m.user}
-                                size="sm"
-                                className="w-8 h-8 text-xs shrink-0 grayscale-[30%]"
+                                size="md"
+                                className="shrink-0 grayscale-[30%]"
                               />
                               <div className="min-w-0">
                                 <p className="text-xs font-semibold text-neutral-900 dark:text-white truncate">

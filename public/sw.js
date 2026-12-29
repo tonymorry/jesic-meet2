@@ -10,7 +10,7 @@
  * - Auto-ripristino su rotazione endpoint APNs (pushsubscriptionchange)
  */
 
-const CACHE_NAME = 'jesic-pwa-v8';
+const CACHE_NAME = 'jesic-pwa-v9';
 const PUSH_META_CACHE = 'jesic-push-meta';
 const PUSH_META_KEY = '/__push_meta__';
 

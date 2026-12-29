@@ -24,6 +24,7 @@ import {
   Check,
 } from 'lucide-react';
 import { ClientSlotPreference, ClientRequest, Group } from '../types';
+import { GroupAvatar } from './GroupAvatar';
 
 interface PublicBookingFormProps {
   onBackToApp?: () => void;
@@ -358,9 +359,7 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
         {/* Banner Gruppo Associato (Form Univoco per Gruppo) */}
         {selectedGroup ? (
           <div className="bg-gradient-to-r from-red-950/70 via-neutral-900 to-neutral-900 border border-red-800/60 rounded-3xl p-4 sm:p-5 flex items-center gap-3.5 shadow-sm">
-            <span className="text-3xl p-2.5 bg-neutral-800/90 rounded-2xl border border-neutral-700/80 shrink-0">
-              {selectedGroup.avatar || '👥'}
-            </span>
+            <GroupAvatar avatar={selectedGroup.avatar} name={selectedGroup.name} size="lg" />
             <div className="min-w-0 flex-1">
               <span className="text-[10px] font-black uppercase tracking-widest text-[#f23e2e] block">
                 Modulo di Prenotazione B2B &bull; {selectedGroup.name}
@@ -406,11 +405,20 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
               }}
               className="bg-neutral-800 border border-neutral-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#f23e2e] cursor-pointer flex-1"
             >
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.avatar ? `${g.avatar} ` : ''}{g.name}
-                </option>
-              ))}
+              {groups.map((g) => {
+                const isImageAvatar = Boolean(
+                  g.avatar &&
+                    (g.avatar.startsWith('data:image/') ||
+                      g.avatar.startsWith('http://') ||
+                      g.avatar.startsWith('https://') ||
+                      g.avatar.startsWith('blob:'))
+                );
+                return (
+                  <option key={g.id} value={g.id}>
+                    {!isImageAvatar && g.avatar ? `${g.avatar} ` : ''}{g.name}
+                  </option>
+                );
+              })}
             </select>
           </div>
         )}

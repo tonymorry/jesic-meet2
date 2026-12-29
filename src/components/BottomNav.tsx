@@ -171,13 +171,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               aria-label="Profilo personale"
             >
               <div
-                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-all ${
+                className={`w-6.5 h-6.5 rounded-full flex items-center justify-center shrink-0 overflow-hidden transition-all ${
                   currentTab === 'profile'
                     ? 'ring-2 ring-[#f23e2e] ring-offset-1 ring-offset-white dark:ring-offset-neutral-900 scale-105'
                     : ''
                 }`}
               >
-                <UserAvatar user={currentUser} size="xs" className="!flex items-center justify-center" />
+                <UserAvatar user={currentUser} size="sm" className="!flex items-center justify-center" />
               </div>
               <span
                 className={`text-[11.5px] mt-1 tracking-tight leading-none ${
