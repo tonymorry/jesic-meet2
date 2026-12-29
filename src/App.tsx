@@ -1034,43 +1034,81 @@ export default function App() {
     setCurrentRoute('/');
   };
 
-  // Handler sottomissione form pubblico /prenota-call
-  const handleClientRequestSubmit = (
+  // Handler sottomissione form pubblico /prenota-call (sia prenotazione call sia domanda cliente)
+  const handleClientRequestSubmit = async (
     requestData: Omit<ClientRequest, 'id' | 'createdAt' | 'updatedAt'>
-  ) => {
+  ): Promise<boolean> => {
     const newReqId = `req-${Date.now()}`;
     const nowIso = new Date().toISOString();
 
     const newClientRequest: ClientRequest = {
       ...requestData,
+      requestType: requestData.requestType === 'question' ? 'question' : 'call',
       id: newReqId,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
-    setClientRequests((prev) => [newClientRequest, ...prev]);
-
     try {
-      fetch('/api/client-requests', {
+      const res = await fetch('/api/client-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...requestData,
+          requestType: newClientRequest.requestType,
           id: newReqId,
         }),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data?.request) {
-            setClientRequests((prev) =>
-              prev.map((r) => (r.id === newReqId ? { ...r, ...data.request } : r))
-            );
-          }
-        })
-        .catch((e) => console.log('[Client Request API local sync]', e));
-    } catch {}
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Errore durante l\'invio. Riprova.');
+      }
+      const data = await res.json().catch(() => null);
+      const savedRequest: ClientRequest = data?.request
+        ? { ...newClientRequest, ...data.request }
+        : newClientRequest;
 
-    return true;
+      setClientRequests((prev) => [
+        savedRequest,
+        ...prev.filter((r) => r.id !== savedRequest.id && r.id !== newReqId),
+      ]);
+      return true;
+    } catch (e) {
+      console.error('[Client Request API submit error]', e);
+      throw e;
+    }
+  };
+
+  // Aggiornamento stato domanda cliente (Nuova / Risposto)
+  const handleUpdateClientQuestionStatus = async (
+    request: ClientRequest,
+    nextStatus: 'pending' | 'archived'
+  ) => {
+    const nowIso = new Date().toISOString();
+    setClientRequests((prev) =>
+      prev.map((r) => (r.id === request.id ? { ...r, status: nextStatus, updatedAt: nowIso } : r))
+    );
+
+    try {
+      const res = await fetch(`/api/client-requests/${request.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: nextStatus,
+          userId: currentUser?.id,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.request) {
+          setClientRequests((prev) =>
+            prev.map((r) => (r.id === request.id ? { ...r, ...data.request } : r))
+          );
+        }
+      }
+    } catch (e) {
+      console.log('[API update client question status]', e);
+    }
   };
 
   // Conversione Richiesta Cliente in Sondaggio Team
@@ -3183,6 +3221,7 @@ export default function App() {
                     onConvertToPoll={handleConvertToPoll}
                     onConfirmFinalEvent={handleConfirmFinalClientEvent}
                     onRejectRequest={handleRejectClientRequest}
+                    onUpdateQuestionStatus={handleUpdateClientQuestionStatus}
                     onOpenPublicBooking={navigateToPublicBooking}
                     onOpenEventDetail={(evtId) => setSelectedEventId(evtId)}
                   />

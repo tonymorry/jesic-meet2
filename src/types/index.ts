@@ -103,9 +103,12 @@ export interface ClientSlotPreference {
 
 export type ClientRequestStatus = 'pending' | 'converted_to_poll' | 'confirmed' | 'rejected' | 'archived';
 
+export type ClientRequestType = 'call' | 'question';
+
 export interface ClientRequest {
   id: string;
   groupId?: string | null;
+  requestType?: ClientRequestType;
   companyName: string;
   contactEmail: string;
   description: string;

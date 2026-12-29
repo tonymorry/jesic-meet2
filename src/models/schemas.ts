@@ -409,6 +409,7 @@ export const Group: Model<IGroup> = GroupModel;
    4. CLIENT REQUEST SCHEMA & MODEL (Richieste Clienti B2B)
    ========================================================================== */
 export type ClientRequestStatus = 'pending' | 'converted_to_poll' | 'confirmed' | 'rejected' | 'archived';
+export type ClientRequestType = 'call' | 'question';
 
 export interface IClientSlotPreference {
   date: string;
@@ -421,6 +422,7 @@ export interface IClientRequest {
   _id?: string;
   id?: string;
   groupId?: string | null;
+  requestType?: ClientRequestType;
   companyName: string;
   contactEmail: string;
   description: string;
@@ -461,9 +463,15 @@ const ClientRequestSchema: Schema<IClientRequest> = new Schema(
       default: null,
       index: true,
     },
+    requestType: {
+      type: String,
+      enum: ['call', 'question'],
+      default: 'call',
+      index: true,
+    },
     companyName: {
       type: String,
-      required: [true, 'Nome azienda obbligatorio'],
+      default: '',
       trim: true,
     },
     contactEmail: {

@@ -34,6 +34,7 @@ import {
   Copy,
   Check,
   XCircle,
+  MessageSquare,
 } from 'lucide-react';
 import { ClientRequest, Group, MeetingEvent, User } from '../types';
 import {
@@ -56,6 +57,7 @@ interface ClientRequestsDashboardProps {
     eventId?: string
   ) => Promise<void> | void;
   onRejectRequest?: (request: ClientRequest, reason?: string) => Promise<void> | void;
+  onUpdateQuestionStatus?: (request: ClientRequest, status: 'pending' | 'archived') => Promise<void> | void;
   onOpenPublicBooking: () => void;
   onOpenEventDetail?: (eventId: string) => void;
 }
@@ -69,13 +71,18 @@ export const ClientRequestsDashboard: React.FC<ClientRequestsDashboardProps> = (
   onConvertToPoll,
   onConfirmFinalEvent,
   onRejectRequest,
+  onUpdateQuestionStatus,
   onOpenPublicBooking,
   onOpenEventDetail,
 }) => {
-  // Sezioni operative: In Attesa, In Sondaggio, Confermate, Non Confermate
+  // Sezioni operative: In Attesa, In Sondaggio, Confermate, Non Confermate, Domande
   const [filterStatus, setFilterStatus] = useState<
-    'pending' | 'converted_to_poll' | 'confirmed' | 'rejected'
+    'pending' | 'converted_to_poll' | 'confirmed' | 'rejected' | 'questions'
   >('pending');
+
+  // Modale Lettura Domanda Cliente & Risposta via Gmail
+  const [selectedQuestion, setSelectedQuestion] = useState<ClientRequest | null>(null);
+  const [copiedQuestionEmail, setCopiedQuestionEmail] = useState(false);
 
   // Modale Anteprima Email inviata / da inviare
   const [previewEmailData, setPreviewEmailData] = useState<EmailTemplateData | null>(null);
@@ -94,13 +101,46 @@ export const ClientRequestsDashboard: React.FC<ClientRequestsDashboardProps> = (
 
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Filtro richieste per status selezionato
-  const filteredRequests = requests.filter((r) => r.status === filterStatus);
+  // Separa le richieste di call dalle domande scritte dai clienti
+  const callRequests = requests.filter((r) => (r.requestType || 'call') !== 'question');
+  const questionRequests = requests.filter((r) => r.requestType === 'question');
 
-  const pendingCount = requests.filter((r) => r.status === 'pending').length;
-  const convertedCount = requests.filter((r) => r.status === 'converted_to_poll').length;
-  const confirmedCount = requests.filter((r) => r.status === 'confirmed').length;
-  const rejectedCount = requests.filter((r) => r.status === 'rejected').length;
+  // Filtro richieste per sezione selezionata
+  const filteredRequests =
+    filterStatus === 'questions'
+      ? questionRequests
+      : callRequests.filter((r) => r.status === filterStatus);
+
+  const pendingCount = callRequests.filter((r) => r.status === 'pending').length;
+  const convertedCount = callRequests.filter((r) => r.status === 'converted_to_poll').length;
+  const confirmedCount = callRequests.filter((r) => r.status === 'confirmed').length;
+  const rejectedCount = callRequests.filter((r) => r.status === 'rejected').length;
+  const unreadQuestionsCount = questionRequests.filter((r) => r.status === 'pending').length;
+  const totalQuestionsCount = questionRequests.length;
+
+  const formatQuestionDate = (isoStr?: string) => {
+    if (!isoStr) return '';
+    try {
+      return new Intl.DateTimeFormat('it-IT', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(isoStr));
+    } catch {
+      return '';
+    }
+  };
+
+  const buildGmailComposeUrl = (email: string) => {
+    const subject = activeGroup
+      ? `Risposta alla tua domanda - ${activeGroup.name}`
+      : 'Risposta alla tua domanda - JESic Meet';
+    return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+      email.trim()
+    )}&su=${encodeURIComponent(subject)}`;
+  };
 
   const handleOpenEmailPreview = (request: ClientRequest) => {
     if (request.status === 'rejected') {
@@ -290,10 +330,105 @@ export const ClientRequestsDashboard: React.FC<ClientRequestsDashboardProps> = (
         >
           Non Confermate ({rejectedCount})
         </button>
+
+        <button
+          type="button"
+          onClick={() => setFilterStatus('questions')}
+          className={`flex-1 py-2 px-3 rounded-xl transition-all cursor-pointer whitespace-nowrap text-center inline-flex items-center justify-center gap-1.5 ${
+            filterStatus === 'questions'
+              ? 'bg-white dark:bg-neutral-800 text-[#f23e2e] shadow-xs'
+              : 'text-neutral-500 dark:text-neutral-400 hover:text-[#f23e2e]'
+          }`}
+        >
+          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+          <span>Domande</span>
+          {unreadQuestionsCount > 0 ? (
+            <span className="px-1.5 py-0.2 rounded-full bg-[#f23e2e] text-white text-[10px]">
+              {unreadQuestionsCount}
+            </span>
+          ) : (
+            <span className="opacity-75">({totalQuestionsCount})</span>
+          )}
+        </button>
       </div>
 
-      {/* Lista Richieste */}
-      {filteredRequests.length === 0 ? (
+      {/* SEZIONE DOMANDE CLIENTI */}
+      {filterStatus === 'questions' ? (
+        questionRequests.length === 0 ? (
+          <div className="bg-white dark:bg-neutral-900 rounded-3xl p-8 border border-neutral-200 dark:border-neutral-800 text-center space-y-4 shadow-xs">
+            <div className="w-12 h-12 rounded-2xl bg-neutral-100 dark:bg-neutral-800 text-neutral-400 mx-auto flex items-center justify-center">
+              <MessageSquare className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
+                Nessuna domanda ricevuta
+              </h3>
+              <p className="text-xs text-neutral-500 max-w-xs mx-auto">
+                Le domande inviate dai clienti dal link del gruppo appariranno qui pronte da leggere e rispondere su Gmail.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {questionRequests.map((q) => {
+              const isNew = q.status === 'pending';
+              return (
+                <button
+                  key={q.id}
+                  type="button"
+                  onClick={() => {
+                    setCopiedQuestionEmail(false);
+                    setSelectedQuestion(q);
+                  }}
+                  className="text-left bg-white dark:bg-neutral-900 rounded-3xl p-5 border border-neutral-200/90 dark:border-neutral-800 shadow-xs hover:border-[#f23e2e]/70 hover:shadow-md transition-all space-y-3.5 flex flex-col justify-between cursor-pointer active:scale-[0.99]"
+                >
+                  <div className="space-y-3 w-full">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200/70 dark:border-red-900/60 text-[#f23e2e] flex items-center justify-center shrink-0">
+                          <Mail className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs sm:text-sm font-black text-neutral-900 dark:text-white truncate block">
+                            {q.contactEmail}
+                          </span>
+                          {q.createdAt && (
+                            <span className="text-[11px] text-neutral-500 dark:text-neutral-400 block mt-0.5">
+                              {formatQuestionDate(q.createdAt)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {isNew ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-black uppercase tracking-wider shrink-0 inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                          Nuova
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-green-100 dark:bg-green-950/60 text-green-700 dark:text-green-300 border border-green-300 dark:border-green-800 text-[10px] font-black uppercase tracking-wider shrink-0">
+                          Risposto
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="bg-neutral-50 dark:bg-neutral-950/60 rounded-2xl p-3.5 border border-neutral-100 dark:border-neutral-800/80 text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                      <p className="line-clamp-3 whitespace-pre-wrap break-words">
+                        {q.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between w-full text-xs font-bold text-[#f23e2e]">
+                    <span>Apri messaggio e rispondi</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )
+      ) : filteredRequests.length === 0 ? (
         <div className="bg-white dark:bg-neutral-900 rounded-3xl p-8 border border-neutral-200 dark:border-neutral-800 text-center space-y-4 shadow-xs">
           <div className="w-12 h-12 rounded-2xl bg-neutral-100 dark:bg-neutral-800 text-neutral-400 mx-auto flex items-center justify-center">
             <Inbox className="w-6 h-6" />
@@ -870,6 +1005,104 @@ export const ClientRequestsDashboard: React.FC<ClientRequestsDashboardProps> = (
               >
                 Chiudi Anteprima
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE LETTURA DOMANDA CLIENTE & RISPOSTA SU GMAIL */}
+      {selectedQuestion && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedQuestion(null)}
+        >
+          <div
+            className="bg-white dark:bg-neutral-900 w-full max-w-lg max-h-[88vh] rounded-3xl shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col overflow-hidden animate-in fade-in zoom-in-95"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex items-start justify-between gap-3 bg-neutral-50 dark:bg-neutral-950">
+              <div className="min-w-0 space-y-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-[#f23e2e] block">
+                  Domanda Cliente{activeGroup ? ` • ${activeGroup.name}` : ''}
+                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm sm:text-base font-black text-neutral-900 dark:text-white break-all">
+                    {selectedQuestion.contactEmail}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(selectedQuestion.contactEmail);
+                      setCopiedQuestionEmail(true);
+                      setTimeout(() => setCopiedQuestionEmail(false), 1800);
+                    }}
+                    className="p-1.5 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300 transition-colors cursor-pointer"
+                    title="Copia email cliente"
+                  >
+                    {copiedQuestionEmail ? (
+                      <Check className="w-3.5 h-3.5 text-green-500" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+                {selectedQuestion.createdAt && (
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    Ricevuta il {formatQuestionDate(selectedQuestion.createdAt)}
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedQuestion(null)}
+                className="w-8 h-8 rounded-full bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white flex items-center justify-center shrink-0 cursor-pointer text-lg leading-none"
+                aria-label="Chiudi"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-3">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 block">
+                Messaggio del cliente:
+              </span>
+              <div className="bg-neutral-50 dark:bg-neutral-950 rounded-2xl p-4 border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed whitespace-pre-wrap break-words">
+                {selectedQuestion.description}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 flex flex-col sm:flex-row gap-2.5">
+              <a
+                href={buildGmailComposeUrl(selectedQuestion.contactEmail)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  if (selectedQuestion.status === 'pending' && onUpdateQuestionStatus) {
+                    onUpdateQuestionStatus(selectedQuestion, 'archived');
+                    setSelectedQuestion({ ...selectedQuestion, status: 'archived' });
+                  }
+                }}
+                className="flex-1 py-3 px-4 rounded-xl bg-[#f23e2e] hover:bg-red-600 text-white text-xs sm:text-sm font-black shadow-lg shadow-red-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Mail className="w-4 h-4" />
+                <span>Rispondi su Gmail</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+
+              {onUpdateQuestionStatus && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextStatus = selectedQuestion.status === 'pending' ? 'archived' : 'pending';
+                    onUpdateQuestionStatus(selectedQuestion, nextStatus);
+                    setSelectedQuestion({ ...selectedQuestion, status: nextStatus });
+                  }}
+                  className="py-3 px-4 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+                >
+                  {selectedQuestion.status === 'pending' ? 'Segna come risposta' : 'Segna come nuova'}
+                </button>
+              )}
             </div>
           </div>
         </div>

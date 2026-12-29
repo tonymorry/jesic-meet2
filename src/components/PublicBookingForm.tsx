@@ -21,7 +21,10 @@ import {
   AlertTriangle,
   Send,
   ArrowLeft,
+  ArrowRight,
   Check,
+  MessageSquare,
+  Video,
 } from 'lucide-react';
 import { ClientSlotPreference, ClientRequest, Group } from '../types';
 import { GroupAvatar } from './GroupAvatar';
@@ -150,7 +153,15 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
     }
   }, [targetGroupId, groups]);
 
-  // Campi anagrafici essenziali
+  // Step iniziale: scelta tra "Scrivi una domanda" o "Prenota una call"
+  const [selectedFlow, setSelectedFlow] = useState<'choice' | 'question' | 'call'>('choice');
+  const [submittedFlowType, setSubmittedFlowType] = useState<'question' | 'call'>('call');
+
+  // Campi per "Scrivi una domanda"
+  const [questionEmail, setQuestionEmail] = useState('');
+  const [questionText, setQuestionText] = useState('');
+
+  // Campi anagrafici essenziali per "Prenota una call"
   const [companyName, setCompanyName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [description, setDescription] = useState('');
@@ -202,6 +213,46 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
     return selectedSlots.some((s) => s.date === dateStr && s.startTime === startTime);
   };
 
+  const handleQuestionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    const cleanEmail = questionEmail.trim().toLowerCase();
+    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+      setErrorMessage('Inserisci un indirizzo email valido.');
+      return;
+    }
+
+    const cleanQuestion = questionText.trim();
+    if (!cleanQuestion) {
+      setErrorMessage('Scrivi la tua domanda prima di inviare.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const success = await onSubmitRequest({
+        groupId: targetGroupId || selectedGroup?.id || null,
+        requestType: 'question',
+        companyName: cleanEmail,
+        contactEmail: cleanEmail,
+        description: cleanQuestion,
+        preferredSlots: [],
+        status: 'pending',
+      });
+
+      if (success !== false) {
+        setSubmittedFlowType('question');
+        setIsSubmittedSuccess(true);
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Si è verificato un errore durante l\'invio. Riprova.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -234,6 +285,7 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
     try {
       const success = await onSubmitRequest({
         groupId: targetGroupId || selectedGroup?.id || null,
+        requestType: 'call',
         companyName: companyName.trim(),
         contactEmail: contactEmail.trim().toLowerCase(),
         description: description.trim(),
@@ -242,6 +294,7 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
       });
 
       if (success !== false) {
+        setSubmittedFlowType('call');
         setIsSubmittedSuccess(true);
       }
     } catch (err: any) {
@@ -251,7 +304,7 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
     }
   };
 
-  // Schermata di Conferma Finale (Pulita e Istituzionale)
+  // Schermata di Conferma Finale (Domanda o Call)
   if (isSubmittedSuccess) {
     return (
       <div className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center p-4">
@@ -260,36 +313,63 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
             <Check className="w-6 h-6 stroke-[3px]" />
           </div>
 
-          <div className="space-y-1.5">
-            <h1 className="text-xl font-bold text-white tracking-tight">
-              Richiesta Ricevuta
-            </h1>
-            <p className="text-xs text-neutral-400 leading-relaxed">
-              Grazie <strong>{companyName}</strong>. La tua richiesta di incontro è stata inoltrata al team di <strong>Junior Enterprise Sicilia</strong>.
-            </p>
-          </div>
+          {submittedFlowType === 'question' ? (
+            <>
+              <div className="space-y-1.5">
+                <h1 className="text-xl font-bold text-white tracking-tight">
+                  Domanda Inviata
+                </h1>
+                <p className="text-xs text-neutral-400 leading-relaxed">
+                  Grazie! Il tuo messaggio è stato inviato al team{selectedGroup ? ` di ${selectedGroup.name}` : ' di Junior Enterprise Sicilia'}.
+                </p>
+              </div>
 
-          <div className="bg-neutral-950 rounded-xl p-3.5 border border-neutral-800 text-left space-y-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
-              Preferenze orarie indicate ({selectedSlots.length}):
-            </span>
-            <div className="space-y-1">
-              {selectedSlots.map((slot, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-neutral-900 border border-neutral-800 text-neutral-200"
-                >
-                  <span className="font-semibold">{slot.date}</span>
-                  <span className="text-[#f23e2e] font-mono font-bold">
-                    {slot.startTime} - {slot.endTime}
-                  </span>
+              <div className="bg-neutral-950 rounded-xl p-3.5 border border-neutral-800 text-left space-y-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
+                  La tua domanda:
+                </span>
+                <p className="text-xs text-neutral-200 whitespace-pre-wrap break-words leading-relaxed">
+                  {questionText}
+                </p>
+                <p className="text-[11px] text-neutral-400 pt-1 border-t border-neutral-800/80">
+                  Ti risponderemo al più presto via email all&apos;indirizzo <strong>{questionEmail}</strong>.
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <h1 className="text-xl font-bold text-white tracking-tight">
+                  Richiesta Ricevuta
+                </h1>
+                <p className="text-xs text-neutral-400 leading-relaxed">
+                  Grazie <strong>{companyName}</strong>. La tua richiesta di incontro è stata inoltrata al team di <strong>Junior Enterprise Sicilia</strong>.
+                </p>
+              </div>
+
+              <div className="bg-neutral-950 rounded-xl p-3.5 border border-neutral-800 text-left space-y-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
+                  Preferenze orarie indicate ({selectedSlots.length}):
+                </span>
+                <div className="space-y-1">
+                  {selectedSlots.map((slot, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-neutral-900 border border-neutral-800 text-neutral-200"
+                    >
+                      <span className="font-semibold">{slot.date}</span>
+                      <span className="text-[#f23e2e] font-mono font-bold">
+                        {slot.startTime} - {slot.endTime}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <p className="text-[11px] text-neutral-400 pt-1">
-              Riceverai la conferma formale con il collegamento Google Meet direttamente via email all'indirizzo <strong>{contactEmail}</strong>.
-            </p>
-          </div>
+                <p className="text-[11px] text-neutral-400 pt-1">
+                  Riceverai la conferma formale con il collegamento Google Meet direttamente via email all&apos;indirizzo <strong>{contactEmail}</strong>.
+                </p>
+              </div>
+            </>
+          )}
 
           <div className="pt-1 flex gap-2">
             {onBackToApp && (
@@ -298,7 +378,7 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
                 onClick={onBackToApp}
                 className="flex-1 py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-semibold cursor-pointer transition-all"
               >
-                Torna all'App
+                Torna all&apos;App
               </button>
             )}
             <button
@@ -308,8 +388,11 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
                 setContactEmail('');
                 setDescription('');
                 setSelectedSlots([]);
+                setQuestionEmail('');
+                setQuestionText('');
                 setErrorMessage(null);
                 setIsSubmittedSuccess(false);
+                setSelectedFlow('choice');
               }}
               className="flex-1 py-2.5 px-3 rounded-xl bg-[#f23e2e] hover:bg-red-600 text-white text-xs font-bold cursor-pointer transition-all"
             >
@@ -362,10 +445,14 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
             <GroupAvatar avatar={selectedGroup.avatar} name={selectedGroup.name} size="lg" />
             <div className="min-w-0 flex-1">
               <span className="text-[10px] font-black uppercase tracking-widest text-[#f23e2e] block">
-                Modulo di Prenotazione B2B &bull; {selectedGroup.name}
+                Contatto Clienti B2B &bull; {selectedGroup.name}
               </span>
               <h1 className="text-lg sm:text-2xl font-black text-white tracking-tight truncate">
-                Prenota una Call con il team di {selectedGroup.name}
+                {selectedFlow === 'question'
+                  ? `Scrivi una domanda a ${selectedGroup.name}`
+                  : selectedFlow === 'call'
+                  ? `Prenota una Call con ${selectedGroup.name}`
+                  : `Contatta il team di ${selectedGroup.name}`}
               </h1>
               {selectedGroup.description && (
                 <p className="text-xs text-neutral-400 mt-0.5 line-clamp-2">
@@ -380,10 +467,18 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
               Modulo di Contatto B2B
             </div>
             <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-              Fissa un appuntamento con il nostro team
+              {selectedFlow === 'question'
+                ? 'Scrivi una domanda al nostro team'
+                : selectedFlow === 'call'
+                ? 'Fissa un appuntamento con il nostro team'
+                : 'Come possiamo aiutarti?'}
             </h1>
             <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed max-w-2xl">
-              Seleziona sulla griglia tra le 2 e le 3 preferenze orarie. Verificheremo le disponibilità del team e ti invieremo la conferma ufficiale via email con il link Google Meet.
+              {selectedFlow === 'question'
+                ? 'Lascia la tua email e scrivi la tua domanda: ti risponderemo direttamente via email.'
+                : selectedFlow === 'call'
+                ? 'Seleziona sulla griglia tra le 2 e le 3 preferenze orarie. Verificheremo le disponibilità del team e ti invieremo la conferma ufficiale via email con il link Google Meet.'
+                : 'Scegli se inviare una domanda rapida o prenotare una videochiamata con il team.'}
             </p>
           </div>
         )}
@@ -423,6 +518,93 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
           </div>
         )}
 
+        {/* STEP 0: SCHERMATA DI SCELTA INIZIALE ("Scrivi una domanda" o "Prenota una call") */}
+        {selectedFlow === 'choice' && (
+          <div className="max-w-3xl mx-auto py-4 sm:py-8 space-y-5">
+            <div className="text-center space-y-1.5">
+              <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
+                Cosa desideri fare?
+              </h2>
+              <p className="text-xs sm:text-sm text-neutral-400">
+                Seleziona un&apos;opzione per continuare.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setSelectedFlow('question');
+                }}
+                className="group text-left bg-neutral-900 hover:bg-neutral-800/90 border border-neutral-800 hover:border-[#f23e2e]/80 rounded-3xl p-6 sm:p-7 transition-all shadow-sm hover:shadow-lg hover:shadow-red-500/10 flex flex-col justify-between gap-5 cursor-pointer active:scale-[0.99]"
+              >
+                <div className="space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-neutral-800 group-hover:bg-[#f23e2e]/15 border border-neutral-700 group-hover:border-[#f23e2e]/40 text-[#f23e2e] flex items-center justify-center transition-colors">
+                    <MessageSquare className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h3 className="text-base sm:text-lg font-black text-white tracking-tight">
+                      Scrivi una domanda
+                    </h3>
+                    <p className="text-xs text-neutral-400 leading-relaxed">
+                      Inserisci la tua email e scrivici qualsiasi domanda o richiesta di informazioni. Ti risponderemo via email.
+                    </p>
+                  </div>
+                </div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#f23e2e] group-hover:translate-x-0.5 transition-transform">
+                  <span>Invia una domanda</span>
+                  <ArrowRight className="w-4 h-4" />
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setSelectedFlow('call');
+                }}
+                className="group text-left bg-neutral-900 hover:bg-neutral-800/90 border border-neutral-800 hover:border-[#f23e2e]/80 rounded-3xl p-6 sm:p-7 transition-all shadow-sm hover:shadow-lg hover:shadow-red-500/10 flex flex-col justify-between gap-5 cursor-pointer active:scale-[0.99]"
+              >
+                <div className="space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[#f23e2e] text-white flex items-center justify-center shadow-md shadow-red-500/25">
+                    <Video className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h3 className="text-base sm:text-lg font-black text-white tracking-tight">
+                      Prenota una call
+                    </h3>
+                    <p className="text-xs text-neutral-400 leading-relaxed">
+                      Scegli i giorni e le fasce orarie in cui sei disponibile per fissare una videochiamata con il nostro team.
+                    </p>
+                  </div>
+                </div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#f23e2e] group-hover:translate-x-0.5 transition-transform">
+                  <span>Scegli giorni e orari</span>
+                  <ArrowRight className="w-4 h-4" />
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Pulsante Indietro alla Scelta quando si è dentro uno dei due moduli */}
+        {selectedFlow !== 'choice' && (
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMessage(null);
+                setSelectedFlow('choice');
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-neutral-300 hover:text-white py-2 px-3.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Torna alla scelta</span>
+            </button>
+          </div>
+        )}
+
         {/* Banner Errore */}
         {errorMessage && (
           <div className="bg-red-950/70 border border-red-500/80 rounded-2xl p-3.5 text-red-200 text-xs flex items-start gap-2.5 shadow-sm">
@@ -431,6 +613,80 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
           </div>
         )}
 
+        {/* STEP 1A: FORM "SCRIVI UNA DOMANDA" */}
+        {selectedFlow === 'question' && (
+          <form onSubmit={handleQuestionSubmit} className="max-w-xl mx-auto">
+            <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-7 space-y-5 shadow-xs">
+              <div className="flex items-center gap-2.5 pb-3 border-b border-neutral-800">
+                <div className="w-9 h-9 rounded-xl bg-[#f23e2e]/15 border border-[#f23e2e]/30 text-[#f23e2e] flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-black text-white tracking-tight">
+                    Scrivi una domanda
+                  </h2>
+                  <p className="text-[11px] text-neutral-400">
+                    Inserisci la tua email e il messaggio: ti risponderemo direttamente via email.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-neutral-300 mb-1.5">
+                    La tua email <span className="text-[#f23e2e]">*</span>
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="email"
+                      required
+                      value={questionEmail}
+                      onChange={(e) => setQuestionEmail(e.target.value)}
+                      placeholder="nome@esempio.it"
+                      className="w-full bg-neutral-950 border border-neutral-700/80 rounded-xl pl-10 pr-3.5 py-3 text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-[#f23e2e] transition-colors"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-neutral-300 mb-1.5">
+                    La tua domanda <span className="text-[#f23e2e]">*</span>
+                  </label>
+                  <textarea
+                    required
+                    rows={5}
+                    value={questionText}
+                    onChange={(e) => setQuestionText(e.target.value)}
+                    placeholder="Scrivi qui la tua domanda..."
+                    className="w-full bg-neutral-950 border border-neutral-700/80 rounded-xl p-3.5 text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-[#f23e2e] transition-colors resize-y leading-relaxed"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full py-3.5 px-6 rounded-2xl bg-[#f23e2e] hover:bg-red-600 text-white text-sm font-black shadow-lg shadow-red-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] disabled:opacity-60"
+              >
+                {isSubmitting ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    <span>Invio in corso...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-4 h-4" />
+                    <span>Invia Domanda</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* STEP 1B: FORM ESISTENTE "PRENOTA UNA CALL" */}
+        {selectedFlow === 'call' && (
         <form onSubmit={handleSubmit} className="space-y-6">
           
           {/* LAYOUT RESPONSIVE: Su PC 2 colonne affiancate (Dati a sinistra, Griglia a destra), su Mobile stacked */}
@@ -735,6 +991,7 @@ export const PublicBookingForm: React.FC<PublicBookingFormProps> = ({
           </div>
 
         </form>
+        )}
       </main>
 
       {/* Footer Istituzionale Formale */}

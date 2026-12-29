@@ -4524,6 +4524,7 @@ app.get('/api/client-requests', async (req: Request, res: Response) => {
       ...r,
       id: r._id || r.id,
       groupId: r.groupId || null,
+      requestType: r.requestType === 'question' ? 'question' : 'call',
     }));
     return res.json({ requests: mapped });
   } catch (err: any) {
@@ -4532,27 +4533,48 @@ app.get('/api/client-requests', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/client-requests - Invia nuova richiesta da cliente in MongoDB (collegata al gruppo)
+// POST /api/client-requests - Invia nuova richiesta call o domanda cliente in MongoDB (collegata al gruppo)
 app.post('/api/client-requests', async (req: Request, res: Response) => {
-  const reqData = req.body;
-  if (!reqData.companyName || !reqData.contactEmail) {
-    return res.status(400).json({ error: 'Nome azienda ed email contatto sono obbligatori' });
+  const reqData = req.body || {};
+  const requestType = reqData.requestType === 'question' ? 'question' : 'call';
+  const cleanEmail = typeof reqData.contactEmail === 'string' ? reqData.contactEmail.trim().toLowerCase() : '';
+  const cleanDescription = typeof reqData.description === 'string' ? reqData.description.trim() : '';
+  const cleanCompanyName = typeof reqData.companyName === 'string' ? reqData.companyName.trim() : '';
+
+  if (!cleanEmail) {
+    return res.status(400).json({ error: 'Email contatto obbligatoria' });
+  }
+  if (!cleanDescription) {
+    return res.status(400).json({
+      error: requestType === 'question' ? 'Inserisci la tua domanda' : 'Descrizione obbligatoria',
+    });
+  }
+  if (requestType === 'call' && !cleanCompanyName) {
+    return res.status(400).json({ error: 'Nome azienda o referente obbligatorio' });
   }
 
-  const genId = reqData.id || `req-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+  const genId =
+    typeof reqData.id === 'string' && reqData.id.trim()
+      ? reqData.id.trim()
+      : `req-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
   try {
     const created = await ClientRequestModel.create({
-      ...reqData,
       _id: genId,
-      groupId: reqData.groupId || null,
-      status: reqData.status || 'pending',
+      groupId: typeof reqData.groupId === 'string' && reqData.groupId.trim() ? reqData.groupId.trim() : null,
+      requestType,
+      companyName: cleanCompanyName || cleanEmail,
+      contactEmail: cleanEmail,
+      description: cleanDescription,
+      preferredSlots: requestType === 'question' ? [] : Array.isArray(reqData.preferredSlots) ? reqData.preferredSlots : [],
+      status: 'pending',
     });
 
     const mappedRequest = {
       ...created.toObject(),
       id: created._id || created.id,
       groupId: created.groupId || null,
+      requestType: created.requestType === 'question' ? 'question' : 'call',
     };
 
     broadcastRealtimeEvent('client_request:created', { request: mappedRequest });
@@ -4589,23 +4611,46 @@ app.patch('/api/client-requests/:id', async (req: Request, res: Response) => {
       }
     }
 
+    const safeUpdates: Record<string, any> = { updatedAt: new Date() };
+    const allowedStatuses = ['pending', 'converted_to_poll', 'confirmed', 'rejected', 'archived'];
+    if (typeof updates?.status === 'string' && allowedStatuses.includes(updates.status)) {
+      safeUpdates.status = updates.status;
+    }
+    if (typeof updates?.rejectionReason === 'string') {
+      safeUpdates.rejectionReason = updates.rejectionReason.trim();
+    }
+    if (typeof updates?.pollEventId === 'string' || updates?.pollEventId === null) {
+      safeUpdates.pollEventId = updates.pollEventId;
+    }
+    if (updates?.finalizedSlot && typeof updates.finalizedSlot === 'object') {
+      safeUpdates.finalizedSlot = updates.finalizedSlot;
+    }
+    if (typeof updates?.meetLink === 'string' || updates?.meetLink === null) {
+      safeUpdates.meetLink = updates.meetLink;
+    }
+
     const updated = await ClientRequestModel.findOneAndUpdate(
       { $or: [{ _id: id }, { id }] },
-      { $set: updates },
+      { $set: safeUpdates },
       { new: true }
     );
     if (!updated) {
       return res.status(404).json({ error: 'Richiesta non trovata nel database' });
     }
-    const mappedRequest = { ...updated.toObject(), id: updated._id || updated.id };
+    const mappedRequest = {
+      ...updated.toObject(),
+      id: updated._id || updated.id,
+      groupId: updated.groupId || null,
+      requestType: updated.requestType === 'question' ? 'question' : 'call',
+    };
     broadcastRealtimeEvent('client_request:updated', { request: mappedRequest });
 
-    if (updates.status === 'rejected' && existing.status !== 'rejected' && mappedRequest.contactEmail) {
+    if (safeUpdates.status === 'rejected' && existing.status !== 'rejected' && mappedRequest.contactEmail) {
       sendClientCancellationEmailViaResend({
         companyName: mappedRequest.companyName,
         contactEmail: mappedRequest.contactEmail,
         description: mappedRequest.description,
-        reason: updates.rejectionReason,
+        reason: safeUpdates.rejectionReason,
         wasConfirmed: existing.status === 'confirmed',
       }).catch(() => {});
     }
