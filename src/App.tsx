@@ -1251,9 +1251,11 @@ export default function App() {
       console.log('[API register user sync error]', e);
     }
 
+    const { password: _omittedPassword, ...safeNewUserData } = newUserData;
     const fallbackUser: User = {
-      ...newUserData,
+      ...safeNewUserData,
       id: `user-${Date.now()}`,
+      hasPassword: Boolean(newUserData.password),
       role: assignedRole,
       systemRole: assignedRole,
     };

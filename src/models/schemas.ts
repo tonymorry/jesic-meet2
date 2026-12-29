@@ -34,6 +34,7 @@ export interface IUser {
   cognome?: string;
   email: string;
   password?: string;
+  passwordHash?: string;
   hasPassword?: boolean;
   resetPasswordCode?: string | null;
   resetPasswordExpires?: Date | null;
@@ -90,17 +91,29 @@ const UserSchema: Schema<IUser> = new Schema(
       lowercase: true,
       index: true,
     },
+    // Campo legacy mantenuto solo per migrazione automatica verso passwordHash e poi rimosso dai documenti
     password: {
       type: String,
-      default: '',
+      select: false,
+    },
+    // Hash crittografico irreversibile (scrypt + salt casuale), mai in chiaro né restituito nelle API
+    passwordHash: {
+      type: String,
+      select: false,
+    },
+    hasPassword: {
+      type: Boolean,
+      default: false,
     },
     resetPasswordCode: {
       type: String,
       default: null,
+      select: false,
     },
     resetPasswordExpires: {
       type: Date,
       default: null,
+      select: false,
     },
     groupMemberships: {
       type: [UserGroupMembershipSchema],
@@ -133,6 +146,10 @@ const UserSchema: Schema<IUser> = new Schema(
       transform: (_doc, ret: any) => {
         ret.id = ret._id ? ret._id.toString() : ret.id;
         delete ret.__v;
+        delete ret.password;
+        delete ret.passwordHash;
+        delete ret.resetPasswordCode;
+        delete ret.resetPasswordExpires;
         return ret;
       },
     },
@@ -140,6 +157,10 @@ const UserSchema: Schema<IUser> = new Schema(
       virtuals: true,
       transform: (_doc, ret: any) => {
         ret.id = ret._id ? ret._id.toString() : ret.id;
+        delete ret.password;
+        delete ret.passwordHash;
+        delete ret.resetPasswordCode;
+        delete ret.resetPasswordExpires;
         return ret;
       },
     },
@@ -155,11 +176,29 @@ UserSchema.virtual('nomeCompleto').get(function (this: any) {
 });
 
 UserSchema.pre('save', function (this: any) {
-  if (this.name && !this.nome) this.nome = this.name;
-  if (this.surname && !this.cognome) this.cognome = this.surname;
-  if (this.nome && !this.name) this.name = this.nome;
-  if (this.cognome && !this.surname) this.surname = this.cognome;
+  if (this.isModified('name') && this.name) {
+    this.nome = this.name;
+  } else if (this.name && !this.nome) {
+    this.nome = this.name;
+  } else if (this.nome && !this.name) {
+    this.name = this.nome;
+  }
+
+  if (this.isModified('surname') && this.surname) {
+    this.cognome = this.surname;
+  } else if (this.surname && !this.cognome) {
+    this.cognome = this.surname;
+  } else if (this.cognome && !this.surname) {
+    this.surname = this.cognome;
+  }
+
   if (!this.groupMemberships) this.groupMemberships = [];
+
+  if (this.isModified('passwordHash') || this.isModified('password')) {
+    const hasHash = typeof this.passwordHash === 'string' && this.passwordHash.trim().length > 0;
+    const hasLegacy = typeof this.password === 'string' && this.password.trim().length > 0;
+    this.hasPassword = hasHash || hasLegacy;
+  }
 });
 
 export const UserModel: Model<IUser> = mongoose.models.User || mongoose.model<IUser>('User', UserSchema);

@@ -246,26 +246,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         return;
       }
 
-      // Fallback locale nel caso di memoria client
-      const match = registeredUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (match) {
-        if (match.password && match.password !== loginPassword) {
-          setErrorMsg('Password non corretta. Riprova o clicca su (password dimenticata).');
-          return;
-        }
-        onLogin(match);
-        return;
-      }
-
-      setErrorMsg('Nessun profilo trovato con questa email. Crea un nuovo account.');
+      setErrorMsg('Impossibile verificare le credenziali. Riprova tra poco.');
     } catch (err: any) {
-      // Fallback offline
-      const match = registeredUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (match && (!match.password || match.password === loginPassword)) {
-        onLogin(match);
-        return;
-      }
-      setErrorMsg('Errore di connessione o credenziali non corrette.');
+      setErrorMsg('Errore di connessione durante la verifica delle credenziali. Riprova tra poco.');
     } finally {
       setIsLoggingIn(false);
     }

@@ -87,6 +87,14 @@ import {
   generateClientCancellationEmailHtml,
 } from './src/utils/emailTemplate';
 import { OAuth2Client } from 'google-auth-library';
+import {
+  hashPassword,
+  verifyPassword,
+  isPasswordHashed,
+  generateSecureOtpCode,
+  hashResetOtp,
+  verifyResetOtpHash,
+} from './src/utils/passwordHash';
 
 dotenv.config();
 
@@ -262,10 +270,72 @@ async function runDatabaseAutoCleanup() {
   await purgeStalePushSubscriptions();
 }
 
+/**
+ * Migrazione automatica di sicurezza all'avvio:
+ * - Cripta (hash scrypt irreversibile) tutte le password in chiaro eventualmente presenti su MongoDB
+ * - Rimuove il campo `password` in chiaro dai documenti utenti (`$unset`), salvando solo `passwordHash` e `hasPassword`
+ * - Mantiene sempre visibili e sincronizzati `name`, `surname`, `nome` e `cognome` per la gestione nel database
+ */
+async function migratePlaintextPasswordsToHashes() {
+  try {
+    const users = await UserModel.find({}).select('+password +passwordHash').lean();
+    let migratedCount = 0;
+
+    for (const u of users as any[]) {
+      const legacyPass = typeof u.password === 'string' ? u.password.trim() : '';
+      const existingHash = typeof u.passwordHash === 'string' ? u.passwordHash.trim() : '';
+
+      let targetHash = existingHash;
+      if (targetHash && !isPasswordHashed(targetHash)) {
+        targetHash = await hashPassword(targetHash);
+      } else if (!targetHash && legacyPass) {
+        targetHash = isPasswordHashed(legacyPass) ? legacyPass : await hashPassword(legacyPass);
+      }
+
+      const expectedHasPassword = Boolean(targetHash);
+      const setOps: Record<string, any> = {};
+      const unsetOps: Record<string, any> = {};
+
+      if (targetHash && targetHash !== existingHash) {
+        setOps.passwordHash = targetHash;
+      }
+      if (u.hasPassword !== expectedHasPassword) {
+        setOps.hasPassword = expectedHasPassword;
+      }
+      if (u.password !== undefined) {
+        unsetOps.password = '';
+      }
+      if (u.name && u.nome !== u.name) {
+        setOps.nome = u.name;
+      }
+      if (u.surname && u.cognome !== u.surname) {
+        setOps.cognome = u.surname;
+      }
+
+      const updateDoc: Record<string, any> = {};
+      if (Object.keys(setOps).length > 0) updateDoc.$set = setOps;
+      if (Object.keys(unsetOps).length > 0) updateDoc.$unset = unsetOps;
+
+      if (Object.keys(updateDoc).length > 0) {
+        await UserModel.updateOne({ _id: u._id }, updateDoc);
+        migratedCount++;
+      }
+    }
+
+    if (migratedCount > 0) {
+      console.log(`[Password Security] Migrati e protetti ${migratedCount} profili utente su MongoDB (password criptate, nomi visibili).`);
+    }
+  } catch (err: any) {
+    console.warn('[Password Security] Errore migrazione password esistenti:', err?.message || err);
+  }
+}
+
 async function connectToDatabase() {
   try {
     await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
     console.log('🍃 Connessione a MongoDB Atlas attiva con successo!');
+    // Cripta eventuali password legacy in chiaro presenti su MongoDB
+    await migratePlaintextPasswordsToHashes();
     // Esegui la pulizia automatica del database all'avvio
     runDatabaseAutoCleanup();
     // Ripeti periodicamente ogni 30 minuti per garantire spazio sempre ottimizzato
@@ -298,10 +368,10 @@ app.get('/api/health', (_req: Request, res: Response) => {
    2. USERS & ROLES API ('user' | 'admin_clienti' | 'admin')
    ========================================================================== */
 
-// GET /api/users - Ritorna la lista degli utenti da MongoDB
+// GET /api/users - Ritorna la lista degli utenti da MongoDB (senza mai esporre password o hash)
 app.get('/api/users', async (_req: Request, res: Response) => {
   try {
-    const users = await UserModel.find().sort({ createdAt: 1 }).lean();
+    const users = await UserModel.find().select('+passwordHash +password').sort({ createdAt: 1 }).lean();
     const mapped = users.map((u: any) => ({
       id: u._id || u.id,
       name: u.name || u.nome,
@@ -313,7 +383,11 @@ app.get('/api/users', async (_req: Request, res: Response) => {
       hasGoogleCalendarAuth: Boolean(
         u.googleRefreshToken || (u.googleAccessToken && u.googleCalendarConnected)
       ),
-      hasPassword: Boolean(u.password && String(u.password).trim().length > 0),
+      hasPassword: Boolean(
+        u.hasPassword ||
+        (u.passwordHash && String(u.passwordHash).trim().length > 0) ||
+        (u.password && String(u.password).trim().length > 0)
+      ),
       groupMemberships: u.groupMemberships || [],
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
@@ -548,12 +622,13 @@ const handleUserSync = async (req: Request, res: Response) => {
     const defaultSurname = extractedSurname || (cleanEmail ? cleanEmail.split('@')[0]?.split('.')[1] : '') || 'JESic';
 
     // Cerca l'utente tramite linkToUserId (se sta collegando Google Calendar dal profilo) oppure tramite email
-    let existing = linkToUserId
-      ? await UserModel.findOne({ $or: [{ _id: linkToUserId }, { id: linkToUserId }] })
+    const safeLinkToUserId = typeof linkToUserId === 'string' && linkToUserId.trim() ? linkToUserId.trim() : '';
+    let existing = safeLinkToUserId
+      ? await UserModel.findOne({ $or: [{ _id: safeLinkToUserId }, { id: safeLinkToUserId }] }).select('+passwordHash +password')
       : null;
 
     if (!existing && cleanEmail) {
-      existing = await UserModel.findOne({ email: cleanEmail });
+      existing = await UserModel.findOne({ email: cleanEmail }).select('+passwordHash +password');
     }
 
     const hasNewCalendarGrant = Boolean(
@@ -561,16 +636,38 @@ const handleUserSync = async (req: Request, res: Response) => {
     );
 
     if (existing) {
-      if (!linkToUserId) {
-        if (defaultName && (!existing.name || existing.name === 'Utente')) existing.name = defaultName;
-        if (defaultSurname && (!existing.surname || existing.surname === 'JESic')) existing.surname = defaultSurname;
+      if (!safeLinkToUserId) {
+        if (defaultName && (!existing.name || existing.name === 'Utente')) {
+          existing.name = defaultName;
+          existing.nome = defaultName;
+        }
+        if (defaultSurname && (!existing.surname || existing.surname === 'JESic')) {
+          existing.surname = defaultSurname;
+          existing.cognome = defaultSurname;
+        }
         if (extractedAvatar && !existing.avatarUrl) existing.avatarUrl = extractedAvatar;
       }
+
+      const existingHasSecret = Boolean(
+        (existing.passwordHash && String(existing.passwordHash).trim().length > 0) ||
+        (existing.password && String(existing.password).trim().length > 0)
+      );
       if (password && typeof password === 'string' && password.trim().length > 0) {
-        if (!existing.password || existing.password.trim() === '') {
-          existing.password = password.trim();
+        if (!existingHasSecret) {
+          existing.passwordHash = await hashPassword(password.trim());
+          existing.hasPassword = true;
+          existing.password = undefined;
         }
+      } else if (existing.password && String(existing.password).trim().length > 0 && !existing.passwordHash) {
+        // Migra on-the-fly eventuale password legacy in chiaro verso hash scrypt
+        const rawLegacy = String(existing.password).trim();
+        existing.passwordHash = isPasswordHashed(rawLegacy) ? rawLegacy : await hashPassword(rawLegacy);
+        existing.hasPassword = true;
+        existing.password = undefined;
+      } else {
+        existing.hasPassword = existingHasSecret;
       }
+
       if (actualAccessToken) existing.googleAccessToken = actualAccessToken;
       if (actualRefreshToken) {
         existing.googleRefreshToken = actualRefreshToken;
@@ -588,6 +685,9 @@ const handleUserSync = async (req: Request, res: Response) => {
       }
 
       await existing.save();
+      if (existing.password !== undefined) {
+        await UserModel.updateOne({ _id: existing._id }, { $unset: { password: '' } });
+      }
 
       const hasCalendarAuth = Boolean(
         existing.googleRefreshToken || (existing.googleAccessToken && existing.googleCalendarConnected)
@@ -603,7 +703,7 @@ const handleUserSync = async (req: Request, res: Response) => {
         googleAccessToken: existing.googleAccessToken || undefined,
         hasGoogleRefreshToken: Boolean(existing.googleRefreshToken),
         hasGoogleCalendarAuth: hasCalendarAuth,
-        hasPassword: Boolean(existing.password && String(existing.password).trim().length > 0),
+        hasPassword: Boolean(existing.hasPassword || existing.passwordHash),
         groupMemberships: existing.groupMemberships || [],
       };
       broadcastRealtimeEvent('user:updated', {
@@ -622,19 +722,25 @@ const handleUserSync = async (req: Request, res: Response) => {
       return res.json({ user: jsonUser, calendarScopeGranted: calendarScopeGrantedResult });
     }
 
-    // REGOLA: Il nuovo utente viene creato con nome, cognome, email, avatarUrl, eventuale password, credenziali Google e groupMemberships vuoto.
+    // REGOLA: Il nuovo utente viene creato con nome, cognome, email, avatarUrl, eventuale password criptata (passwordHash), credenziali Google e groupMemberships vuoto.
     const initialCalendarConnected = hasNewCalendarGrant
       ? true
       : googleCalendarConnected !== undefined
       ? Boolean(googleCalendarConnected)
       : false;
 
+    const cleanInitialPassword = typeof password === 'string' ? password.trim() : '';
+    const initialPasswordHash = cleanInitialPassword ? await hashPassword(cleanInitialPassword) : undefined;
+
     const newUserDoc = new UserModel({
-      _id: id || `user-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      _id: (typeof id === 'string' && id.trim()) ? id.trim() : `user-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       name: defaultName,
       surname: defaultSurname,
+      nome: defaultName,
+      cognome: defaultSurname,
       email: cleanEmail,
-      password: (password && typeof password === 'string') ? password.trim() : '',
+      ...(initialPasswordHash ? { passwordHash: initialPasswordHash } : {}),
+      hasPassword: Boolean(initialPasswordHash),
       avatarUrl: extractedAvatar || null,
       googleCalendarConnected: initialCalendarConnected,
       googleAccessToken: actualAccessToken || null,
@@ -655,7 +761,7 @@ const handleUserSync = async (req: Request, res: Response) => {
       hasGoogleCalendarAuth: Boolean(
         newUserDoc.googleRefreshToken || (newUserDoc.googleAccessToken && newUserDoc.googleCalendarConnected)
       ),
-      hasPassword: Boolean(newUserDoc.password && String(newUserDoc.password).trim().length > 0),
+      hasPassword: Boolean(newUserDoc.hasPassword),
       groupMemberships: newUserDoc.groupMemberships || [],
     };
 
@@ -691,33 +797,56 @@ const handleUserSync = async (req: Request, res: Response) => {
 app.post('/api/users', handleUserSync);
 app.post('/api/users/sync', handleUserSync);
 
-// POST /api/auth/login - Accesso con Email e Password
+// POST /api/auth/login - Accesso con Email e Password (verifica sicura via hash scrypt)
 app.post('/api/auth/login', async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password.trim()) {
       return res.status(400).json({ error: 'Inserisci sia la tua email che la password di accesso.' });
     }
-    const cleanEmail = String(email).toLowerCase().trim();
-    const cleanPassword = String(password).trim();
+    const cleanEmail = email.toLowerCase().trim();
+    const cleanPassword = password.trim();
 
-    const user = await UserModel.findOne({ email: cleanEmail });
+    const user = await UserModel.findOne({ email: cleanEmail }).select('+passwordHash +password');
     if (!user) {
       return res.status(404).json({ error: 'Nessun account trovato con questa email. Crea un nuovo profilo.' });
     }
 
+    const storedSecret =
+      (typeof user.passwordHash === 'string' && user.passwordHash.trim()) ||
+      (typeof user.password === 'string' && user.password.trim()) ||
+      '';
+
     // Se l'utente non ha ancora impostato una password (es. accesso iniziale con solo Google)
-    if (!user.password || String(user.password).trim().length === 0) {
+    if (!storedSecret) {
       return res.status(400).json({
         error: 'Questo account è stato registrato tramite Google e non ha ancora una password impostata. Accedi tramite il pulsante Google per impostarla.',
         needsGoogleLogin: true,
       });
     }
 
-    if (String(user.password).trim() !== cleanPassword) {
+    const { valid, needsMigration } = await verifyPassword(cleanPassword, storedSecret);
+    if (!valid) {
       return res.status(401).json({
         error: 'Password non corretta. Verifica le maiuscole/minuscole o clicca su "Password dimenticata?" sotto la barra.',
       });
+    }
+
+    // Se l'utente aveva ancora una password legacy non migrata, criptala subito e rimuovi il campo in chiaro
+    if (needsMigration || user.password !== undefined || !user.passwordHash || !user.hasPassword) {
+      const upgradedHash = isPasswordHashed(storedSecret) ? storedSecret : await hashPassword(cleanPassword);
+      await UserModel.updateOne(
+        { _id: user._id },
+        {
+          $set: {
+            passwordHash: upgradedHash,
+            hasPassword: true,
+          },
+          $unset: {
+            password: '',
+          },
+        }
+      );
     }
 
     const jsonUser = {
@@ -743,30 +872,66 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/users/set-password - Impostazione o aggiornamento password
+// POST /api/users/set-password - Impostazione iniziale password post-Google (o cambio con verifica currentPassword)
 app.post('/api/users/set-password', async (req: Request, res: Response) => {
   try {
-    const { userId, email, password } = req.body;
-    if (!password || String(password).trim().length < 6) {
+    const { userId, email, password, currentPassword } = req.body;
+    if (typeof password !== 'string' || password.trim().length < 6) {
       return res.status(400).json({ error: 'La password deve contenere almeno 6 caratteri.' });
     }
+    const cleanPassword = password.trim();
 
     let query: any = {};
-    if (userId) {
-      query.$or = [{ _id: userId }, { id: userId }];
-    } else if (email) {
-      query.email = String(email).toLowerCase().trim();
+    if (typeof userId === 'string' && userId.trim()) {
+      const cleanUserId = userId.trim();
+      query.$or = [{ _id: cleanUserId }, { id: cleanUserId }];
+    } else if (typeof email === 'string' && email.trim()) {
+      query.email = email.toLowerCase().trim();
     } else {
       return res.status(400).json({ error: 'Identificativo utente non specificato.' });
     }
 
-    const user = await UserModel.findOne(query);
+    const user = await UserModel.findOne(query).select('+passwordHash +password');
     if (!user) {
       return res.status(404).json({ error: 'Utente non trovato.' });
     }
 
-    user.password = String(password).trim();
-    await user.save();
+    // Se l'account ha già una password impostata, impedisce sovrascritture senza verifica della password attuale
+    const existingSecret =
+      (typeof user.passwordHash === 'string' && user.passwordHash.trim()) ||
+      (typeof user.password === 'string' && user.password.trim()) ||
+      '';
+    if (existingSecret) {
+      if (typeof currentPassword !== 'string' || !currentPassword.trim()) {
+        return res.status(403).json({
+          error: 'Questo account ha già una password impostata. Usa "Password dimenticata" per reimpostarla.',
+        });
+      }
+      const { valid } = await verifyPassword(currentPassword.trim(), existingSecret);
+      if (!valid) {
+        return res.status(401).json({ error: 'Password attuale non corretta.' });
+      }
+    }
+
+    const hashedPassword = await hashPassword(cleanPassword);
+
+    // Salva solo l'hash crittografico in `passwordHash` e rimuove completamente qualsiasi campo `password` in chiaro,
+    // mantenendo visibili e invariati nome, cognome ed email dell'utente nel database.
+    await UserModel.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          passwordHash: hashedPassword,
+          hasPassword: true,
+          nome: user.name || user.nome,
+          cognome: user.surname || user.cognome,
+          updatedAt: new Date(),
+        },
+        $unset: {
+          password: '',
+        },
+      }
+    );
 
     const jsonUser = {
       id: user._id || user.id,
@@ -795,8 +960,8 @@ app.post('/api/users/set-password', async (req: Request, res: Response) => {
   }
 });
 
-// Store in-memory temporaneo per i codici di verifica password (garantisce funzionamento continuo anche durante transizioni MongoDB)
-const inMemoryResetCodes = new Map<string, { code: string; expires: number }>();
+// Store in-memory temporaneo per gli hash dei codici di verifica password (garantisce funzionamento continuo anche durante transizioni MongoDB)
+const inMemoryResetCodes = new Map<string, { codeHash: string; expires: number }>();
 
 /**
  * Helper generico di invio email tramite Resend API (HTTPS Porta 443)
@@ -1124,28 +1289,32 @@ async function sendClientCancellationEmailViaResend(params: {
 app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
   try {
     const { email } = req.body;
-    if (!email) {
+    if (typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ error: 'Inserisci l\'indirizzo email associato al tuo profilo.' });
     }
-    const cleanEmail = String(email).toLowerCase().trim();
+    const cleanEmail = email.toLowerCase().trim();
 
-    // Genera codice numerico a 6 cifre (100000 - 999999) con scadenza a 15 minuti
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    // Genera codice numerico crittograficamente sicuro a 6 cifre (100000 - 999999) con scadenza a 15 minuti
+    const otpCode = generateSecureOtpCode();
+    const otpHash = hashResetOtp(cleanEmail, otpCode);
     const expiresAt = Date.now() + 15 * 60 * 1000;
 
-    // Salva sempre nello store in-memory del server
-    inMemoryResetCodes.set(cleanEmail, { code: otpCode, expires: expiresAt });
+    // Salva solo l'hash del codice nello store in-memory del server
+    inMemoryResetCodes.set(cleanEmail, { codeHash: otpHash, expires: expiresAt });
 
-    // Salva anche nel database MongoDB se disponibile (con timeout rigido di 2 secondi per evitare blocchi)
+    // Salva anche l'hash del codice nel database MongoDB se disponibile (con timeout rigido di 2 secondi per evitare blocchi)
     if (mongoose.connection.readyState === 1) {
       try {
         const dbPromise = (async () => {
-          const user = await UserModel.findOne({ email: cleanEmail });
-          if (user) {
-            user.resetPasswordCode = otpCode;
-            user.resetPasswordExpires = new Date(expiresAt);
-            await user.save();
-          }
+          await UserModel.updateOne(
+            { email: cleanEmail },
+            {
+              $set: {
+                resetPasswordCode: otpHash,
+                resetPasswordExpires: new Date(expiresAt),
+              },
+            }
+          );
         })();
         const dbTimeout = new Promise((_, reject) =>
           setTimeout(() => reject(new Error('Timeout DB operation')), 2000)
@@ -1158,7 +1327,7 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
       }
     }
 
-    console.log(`[Password Reset OTP] Codice generato per ${cleanEmail}: ${otpCode}`);
+    console.log(`[Password Reset OTP] Codice di recupero generato per ${cleanEmail}`);
 
     // Tentativo di recapito email reale
     const sendResult = await sendPasswordResetEmail(cleanEmail, otpCode);
@@ -1180,16 +1349,23 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/auth/reset-password - Verifica codice OTP e salvataggio nuova password
+// POST /api/auth/reset-password - Verifica codice OTP e salvataggio nuova password criptata (scrypt)
 app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
   try {
     const { email, code, newPassword } = req.body;
-    if (!email || !code || !newPassword) {
+    if (
+      typeof email !== 'string' ||
+      typeof code !== 'string' ||
+      typeof newPassword !== 'string' ||
+      !email.trim() ||
+      !code.trim() ||
+      !newPassword.trim()
+    ) {
       return res.status(400).json({ error: 'Compila tutti i campi richiesti.' });
     }
-    const cleanEmail = String(email).toLowerCase().trim();
-    const cleanCode = String(code).trim();
-    const cleanNewPassword = String(newPassword).trim();
+    const cleanEmail = email.toLowerCase().trim();
+    const cleanCode = code.trim();
+    const cleanNewPassword = newPassword.trim();
 
     if (cleanNewPassword.length < 6) {
       return res.status(400).json({ error: 'La nuova password deve contenere almeno 6 caratteri.' });
@@ -1200,7 +1376,7 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
     let isCodeValid = false;
 
     if (memoryEntry) {
-      if (memoryEntry.code === cleanCode) {
+      if (verifyResetOtpHash(cleanEmail, cleanCode, memoryEntry.codeHash)) {
         if (Date.now() <= memoryEntry.expires) {
           isCodeValid = true;
         } else {
@@ -1210,15 +1386,18 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
     }
 
     // 2. Se non ancora validato via memoria, controlla sul database MongoDB
-    let dbUser = null;
+    let dbUser: any = null;
     if (mongoose.connection.readyState === 1) {
       try {
-        dbUser = await UserModel.findOne({ email: cleanEmail });
-        if (dbUser && dbUser.resetPasswordCode === cleanCode) {
-          if (dbUser.resetPasswordExpires && new Date() <= dbUser.resetPasswordExpires) {
-            isCodeValid = true;
-          } else {
-            return res.status(400).json({ error: 'Il codice di verifica è scaduto. Richiedine uno nuovo.' });
+        dbUser = await UserModel.findOne({ email: cleanEmail }).select('+resetPasswordCode +resetPasswordExpires');
+        if (dbUser && dbUser.resetPasswordCode) {
+          const matchesHash = verifyResetOtpHash(cleanEmail, cleanCode, String(dbUser.resetPasswordCode));
+          if (matchesHash) {
+            if (dbUser.resetPasswordExpires && new Date() <= dbUser.resetPasswordExpires) {
+              isCodeValid = true;
+            } else {
+              return res.status(400).json({ error: 'Il codice di verifica è scaduto. Richiedine uno nuovo.' });
+            }
           }
         }
       } catch (dbErr: any) {
@@ -1233,13 +1412,25 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
     // Rimuovi il codice usato dalla memoria
     inMemoryResetCodes.delete(cleanEmail);
 
-    // Se l'utente esiste su MongoDB, aggiorna la password persistente
+    // Se l'utente esiste su MongoDB, aggiorna la password persistente criptandola con scrypt
     let jsonUser = null;
     if (dbUser) {
-      dbUser.password = cleanNewPassword;
-      dbUser.resetPasswordCode = undefined;
-      dbUser.resetPasswordExpires = undefined;
-      await dbUser.save();
+      const hashedNewPassword = await hashPassword(cleanNewPassword);
+      await UserModel.updateOne(
+        { _id: dbUser._id },
+        {
+          $set: {
+            passwordHash: hashedNewPassword,
+            hasPassword: true,
+            updatedAt: new Date(),
+          },
+          $unset: {
+            password: '',
+            resetPasswordCode: '',
+            resetPasswordExpires: '',
+          },
+        }
+      );
 
       jsonUser = {
         id: dbUser._id || dbUser.id,
@@ -1314,8 +1505,14 @@ app.patch('/api/users/:id', async (req: Request, res: Response) => {
 
   try {
     const updateData: any = { updatedAt: new Date() };
-    if (name) updateData.name = name;
-    if (surname) updateData.surname = surname;
+    if (typeof name === 'string' && name.trim()) {
+      updateData.name = name.trim();
+      updateData.nome = name.trim();
+    }
+    if (typeof surname === 'string' && surname.trim()) {
+      updateData.surname = surname.trim();
+      updateData.cognome = surname.trim();
+    }
     if (avatarUrl !== undefined) updateData.avatarUrl = avatarUrl;
     if (googleCalendarConnected !== undefined) updateData.googleCalendarConnected = Boolean(googleCalendarConnected);
     if (googleAccessToken !== undefined) updateData.googleAccessToken = googleAccessToken;
@@ -1359,6 +1556,7 @@ app.patch('/api/users/:id', async (req: Request, res: Response) => {
         hasGoogleCalendarAuth: Boolean(
           updatedUser.googleRefreshToken || (updatedUser.googleAccessToken && updatedUser.googleCalendarConnected)
         ),
+        hasPassword: Boolean(updatedUser.hasPassword),
       },
     });
   } catch (err: any) {
